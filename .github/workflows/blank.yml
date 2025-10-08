@@ -1,0 +1,310 @@
+# 1) Create Excel tracker
+tracker_path = out_dir / 'job_application_tracker.xlsx'
+headers = ['Date', 'Platform', 'Company', 'Job Title', 'Location', 'Job URL', 'Resume Path', 'Cover Letter Path', 'Status', 'Follow-Up Date', 'Notes']
+df = pd.DataFrame(columns=headers)
+# Add an example row
+df.loc[0] = [pd.Timestamp.now().strftime('%Y-%m-%d'), 'LinkedIn', 'Example Company', 'Systems Coordinator', 'Midrand, Gauteng', 'https://www.linkedin.com/jobs/example', '/path/to/resume.pdf', '/path/to/cover_letter.docx', 'Applied', '', 'Example entry created by Nyiko assistant']
+df.to_excel(tracker_path, index=False)
+
+# 2) Create Python Selenium script (advanced)
+script_path = out_dir / 'job_app_bot.py'
+script_content = textwrap.dedent(r'''
+    """
+    job_app_bot.py
+    Advanced Selenium-based job application assistant (semi-automated)
+    ---------------------------------------------------------------
+    IMPORTANT:
+    - This script is provided for educational and convenience purposes.
+    - Automating job submissions may violate some websites' Terms of Service.
+      Use responsibly. The script includes pauses for manual login and CAPTCHA handling.
+    - You MUST install Chrome and the matching ChromeDriver, or use Chromium + chromedriver.
+    - This script updates an Excel tracker 'job_application_tracker.xlsx' in the same folder.
+    
+    Core features:
+    - Accepts a job URL (or a CSV list of job URLs) and attempts to autofill common fields (name, email, phone).
+    - Uploads resume and cover letter paths you provide.
+    - Pauses and waits for manual input when it detects login/captcha or when the site requires complex interactions.
+    - Logs submission results into the Excel tracker.
+    
+    Setup (short):
+    1) Create and activate a Python 3.10+ virtual environment.
+    2) pip install -r requirements.txt
+    3) Download chromedriver that matches your Chrome version and make it available on PATH or set CHROMEDRIVER_PATH env var.
+    4) Edit the config at the top of this file for your personal details and file paths.
+    
+    Usage examples:
+    python job_app_bot.py --single "https://www.linkedin.com/jobs/..." 
+    python job_app_bot.py --csv jobs_to_apply.csv
+    """
+    import argparse
+    import time
+    import os
+    import sys
+    from pathlib import Path
+    import pandas as pd
+    from openpyxl import load_workbook, Workbook
+    from selenium import webdriver
+    from selenium.common.exceptions import NoSuchElementException, WebDriverException, ElementNotInteractableException
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.keys import Keys
+    from selenium.webdriver.chrome.service import Service as ChromeService
+    from selenium.webdriver.support.ui import WebDriverWait
+    from selenium.webdriver.support import expected_conditions as EC
+    
+    # ---------- USER CONFIG --------------------------------
+    # Update these fields before running
+    CANDIDATE = {
+        "full_name": "Nyiko Monareng",
+        "email": "nyikomonareng70@gmail.com",
+        "phone": "0786095218",
+        "location": "Midrand, Gauteng, South Africa"
+    }
+    RESUME_PATH = str(Path(__file__).parent / "NYIKO_RESUME_UPDATED.pdf")  # update if filename differs
+    COVER_LETTER_PATH = str(Path(__file__).parent / "cover_letter_general.pdf")  # optional, create one or update path
+    TRACKER_PATH = str(Path(__file__).parent / "job_application_tracker.xlsx")
+    CHROMEDRIVER_PATH = os.getenv("CHROMEDRIVER_PATH", None)  # or set full path like "/usr/local/bin/chromedriver"
+    HEADLESS = False  # set True to run without opening browser (not recommended for sites requiring login/CAPTCHA)
+    DEFAULT_WAIT = 10  # seconds
+    
+    # ---------- UTILITY FUNCTIONS ---------------------------
+    def init_driver():
+        options = webdriver.ChromeOptions()
+        if HEADLESS:
+            options.add_argument("--headless=new")
+            options.add_argument("--window-size=1920,1080")
+        options.add_argument("--start-maximized")
+        # optional: user-data-dir to keep session (useful for logged-in sessions)
+        # options.add_argument("--user-data-dir=/tmp/nyiko_chrome_profile")
+        try:
+            if CHROMEDRIVER_PATH:
+                service = ChromeService(executable_path=CHROMEDRIVER_PATH)
+                driver = webdriver.Chrome(service=service, options=options)
+            else:
+                driver = webdriver.Chrome(options=options)
+            return driver
+        except WebDriverException as e:
+            print("ERROR: Could not start Chrome WebDriver. Check your chromedriver installation and PATH.")
+            raise e
+    
+    def safe_click(driver, by, selector, timeout=DEFAULT_WAIT):
+        try:
+            el = WebDriverWait(driver, timeout).until(EC.element_to_be_clickable((by, selector)))
+            el.click()
+            return el
+        except Exception:
+            return None
+    
+    def safe_find(driver, by, selector, timeout=DEFAULT_WAIT):
+        try:
+            el = WebDriverWait(driver, timeout).until(EC.presence_of_element_located((by, selector)))
+            return el
+        except Exception:
+            return None
+    
+    def log_to_tracker(row_dict):
+        path = Path(TRACKER_PATH)
+        if not path.exists():
+            wb = Workbook()
+            ws = wb.active
+            ws.append(list(row_dict.keys()))
+            wb.save(path)
+        # Use pandas to append row
+        df = pd.read_excel(path)
+        df = df.append(row_dict, ignore_index=True)
+        df.to_excel(path, index=False)
+    
+    # ---------- SITE-SPECIFIC HANDLERS ----------------------
+    # These are conservative handlers that attempt to fill common fields.
+    # For complex forms, the script will pause and ask for manual completion.
+    
+    def apply_linkedin(driver, job_url):
+        driver.get(job_url)
+        time.sleep(2)
+        print("Opened LinkedIn job page. If not signed in, please sign in manually in the browser window. Waiting 20 seconds...")
+        time.sleep(20)
+        # Attempt Easy Apply button
+        try:
+            easy_apply = safe_find(driver, By.XPATH, "//button[contains(., 'Easy Apply') or contains(., 'Apply')]", timeout=8)
+            if easy_apply:
+                easy_apply.click()
+                time.sleep(2)
+            else:
+                print("No Easy Apply button found — LinkedIn sometimes doesn't expose it. Manual apply may be required.")
+                return False, "Manual - No Easy Apply"
+            # Basic fill patterns: try common input names
+            inputs = driver.find_elements(By.XPATH, "//input")
+            for i in inputs:
+                name_attr = i.get_attribute('name') or ''
+                placeholder = i.get_attribute('placeholder') or ''
+                # Fill email/phone/name when fields are obvious
+                if 'email' in name_attr.lower() or 'email' in placeholder.lower():
+                    try:
+                        i.clear(); i.send_keys(CANDIDATE['email'])
+                    except Exception:
+                        pass
+                if 'phone' in name_attr.lower() or 'phone' in placeholder.lower():
+                    try:
+                        i.clear(); i.send_keys(CANDIDATE['phone'])
+                    except Exception:
+                        pass
+                if 'name' in name_attr.lower() or 'name' in placeholder.lower():
+                    try:
+                        i.clear(); i.send_keys(CANDIDATE['full_name'])
+                    except Exception:
+                        pass
+            # Try to upload resume if file input exists
+            file_inputs = driver.find_elements(By.XPATH, "//input[@type='file']")
+            if file_inputs and Path(RESUME_PATH).exists():
+                try:
+                    file_inputs[0].send_keys(RESUME_PATH)
+                    print("Uploaded resume to LinkedIn form.")
+                except Exception as e:
+                    print("Resume upload failed:", e)
+            # Try to click Next/Submit - but pause before final submit to allow review
+            next_btn = safe_find(driver, By.XPATH, "//button[contains(., 'Next') or contains(., 'Review') or contains(., 'Submit')]", timeout=5)
+            if next_btn:
+                print("Automation reached a submission button. Pausing for manual review before final submit. You have 30 seconds.")
+                time.sleep(30)
+                return True, "Pending - Manual Review"
+            else:
+                print("Could not find Next/Submit button automatically. Manual completion required.")
+                return False, "Manual - Complex Form"
+        except Exception as e:
+            print("LinkedIn handler error:", e)
+            return False, f"Error - {e}"
+    
+    def apply_generic_form(driver, job_url):
+        # Generic handler for sites like Indeed, CareerJunction, PNet where forms vary.
+        driver.get(job_url)
+        time.sleep(3)
+        print(f"Opened {job_url}. If site requires login, please sign in manually. Waiting 10 seconds...")
+        time.sleep(10)
+        # Basic fill attempt
+        try:
+            # Fill common fields by placeholder or aria-label
+            fields = driver.find_elements(By.XPATH, "//input | //textarea | //select")
+            for f in fields:
+                try:
+                    pname = f.get_attribute('name') or ''
+                    placeholder = f.get_attribute('placeholder') or ''
+                    aria = f.get_attribute('aria-label') or ''
+                    label_text = (placeholder + ' ' + aria + ' ' + pname).lower()
+                    if 'email' in label_text and CANDIDATE['email']:
+                        f.clear(); f.send_keys(CANDIDATE['email'])
+                    if 'phone' in label_text and CANDIDATE['phone']:
+                        f.clear(); f.send_keys(CANDIDATE['phone'])
+                    if 'name' in label_text and CANDIDATE['full_name']:
+                        f.clear(); f.send_keys(CANDIDATE['full_name'])
+                except Exception:
+                    continue
+            file_inputs = driver.find_elements(By.XPATH, "//input[@type='file']")
+            if file_inputs and Path(RESUME_PATH).exists():
+                try:
+                    file_inputs[0].send_keys(RESUME_PATH)
+                    print("Uploaded resume to form.")
+                except Exception as e:
+                    print("Resume upload failed:", e)
+            print("Attempted to autofill common fields. Pausing 20 seconds for manual completion & CAPTCHA if present.")
+            time.sleep(20)
+            return True, "Pending - Manual Review"
+        except Exception as e:
+            print("Generic apply error:", e)
+            return False, f"Error - {e}"
+    
+    # ---------- MAIN -------------------------------
+    def process_job(driver, job_url, platform):
+        print(f"Processing: {platform} | {job_url}")
+        success = False
+        status = "Not Attempted"
+        try:
+            if 'linkedin' in job_url.lower() or platform.lower().startswith('linkedin'):
+                success, status = apply_linkedin(driver, job_url)
+            else:
+                success, status = apply_generic_form(driver, job_url)
+        except Exception as e:
+            status = f"Error - {e}"
+        # Log to tracker
+        row = {
+            "Date": pd.Timestamp.now().strftime('%Y-%m-%d'),
+            "Platform": platform,
+            "Company": "",
+            "Job Title": "",
+            "Location": "",
+            "Job URL": job_url,
+            "Resume Path": RESUME_PATH,
+            "Cover Letter Path": COVER_LETTER_PATH,
+            "Status": status,
+            "Follow-Up Date": "",
+            "Notes": ""
+        }
+        log_to_tracker(row)
+        print(f"Logged to tracker with status: {status}")
+    
+    def main():
+        parser = argparse.ArgumentParser(description="Advanced job application assistant (Selenium).")
+        group = parser.add_mutually_exclusive_group(required=True)
+        group.add_argument("--single", help="Single job URL to apply to", type=str)
+        group.add_argument("--csv", help="CSV file with columns: platform,job_url", type=str)
+        parser.add_argument("--driver-path", help="Path to chromedriver executable", default=None)
+        args = parser.parse_args()
+    
+        global CHROMEDRIVER_PATH
+        if args.driver_path:
+            CHROMEDRIVER_PATH = args.driver_path
+    
+        driver = init_driver()
+        try:
+            if args.single:
+                job_url = args.single.strip()
+                # heuristics for platform name
+                platform = "LinkedIn" if 'linkedin' in job_url.lower() else "Generic"
+                process_job(driver, job_url, platform)
+            elif args.csv:
+                import csv
+                with open(args.csv, newline='', encoding='utf-8') as f:
+                    reader = csv.DictReader(f)
+                    for r in reader:
+                        platform = r.get('platform', 'Generic')
+                        job_url = r.get('job_url')
+                        if job_url:
+                            process_job(driver, job_url, platform)
+                            time.sleep(3)
+        finally:
+            print("Script finished. Leaving browser open for manual review. Close the browser when done.")
+            # do not quit driver immediately to allow manual final submit if desired
+            # driver.quit()
+    
+    if __name__ == "__main__":
+        main()
+''')
+
+script_path.write_text(script_content, encoding='utf-8')
+
+# 3) Create requirements.txt
+req_path = out_dir / 'requirements.txt'
+req_content = textwrap.dedent('''
+selenium>=4.10.0
+openpyxl>=3.0.0
+pandas>=1.5.0
+''')
+req_path.write_text(req_content.strip(), encoding='utf-8')
+
+# 4) Create README with setup and usage instructions
+readme_path = out_dir / 'README_JOB_APP_BOT.md'
+readme_content = textwrap.dedent(f'''
+# Job Application Assistant - Advanced (Selenium)
+
+## Files included
+- `job_app_bot.py` : Advanced Selenium script to semi-automate job applications.
+- `job_application_tracker.xlsx` : Excel tracker initialized with headers and one example row.
+- `requirements.txt` : Python package requirements.
+- `NYIKO_RESUME_UPDATED.pdf` : (Please ensure your resume file is in the same folder; update the script path if different).
+- `cover_letter_general.pdf` : (Optional - add your cover letters or rename accordingly).
+
+## Setup (summary)
+1. Install Python 3.10+.
+2. Create a virtual environment:
+   ```bash
+   python -m venv venv
+   source venv/bin/activate    # macOS / Linux
+   venv\\Scripts\\activate     # Windows PowerShell
